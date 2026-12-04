@@ -10,6 +10,8 @@ export function createDeliveryWorkCoordinator(input: {
   // Idle drain may reconcile admitted writes without dispatching new work.
   // Warm standby can disable both operations.
   canReconcile?: () => boolean;
+  // false = web-only replica: register() returns an inert worker. Default true.
+  enabled?: boolean;
   onError: (error: unknown, queue: DeliveryQueue) => void;
 }) {
   const scheduler = createWorkScheduler();
@@ -42,6 +44,7 @@ export function createDeliveryWorkCoordinator(input: {
       runDuringDrain?: boolean;
     }) {
       if (stopped) throw new Error("Delivery coordinator is stopped");
+      if (input.enabled === false) return { ready: Promise.resolve(), wake() {}, async stop() {} };
       if (workers.has(queue)) throw new Error(`Delivery worker already registered: ${queue}`);
       let dirty = false;
       let scheduledAt: number | null = null;

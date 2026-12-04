@@ -118,6 +118,7 @@ export interface Config extends StorageConfig {
   feedbackExportBackendUrl: string | undefined;
   feedbackExportBackendToken: string | undefined;
   heartbeatSchedulerEnabled: boolean;
+  backgroundWorkersEnabled?: boolean;
   heartbeatSchedulerIntervalMs: number;
   companyDeletionEnabled: boolean;
   telemetryEnabled: boolean;
@@ -440,6 +441,7 @@ export function loadConfig(override?: PaperclipConfig | null): Config {
     feedbackExportBackendUrl,
     feedbackExportBackendToken,
     heartbeatSchedulerEnabled: process.env.HEARTBEAT_SCHEDULER_ENABLED !== "false",
+    backgroundWorkersEnabled: process.env.PAPERCLIP_BACKGROUND_WORKERS_ENABLED?.trim().toLowerCase() !== "false",
     heartbeatSchedulerIntervalMs: Math.max(10000, Number(process.env.HEARTBEAT_SCHEDULER_INTERVAL_MS) || 30000),
     companyDeletionEnabled,
     telemetryEnabled: fileConfig?.telemetry?.enabled ?? true,
