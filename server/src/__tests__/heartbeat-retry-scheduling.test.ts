@@ -255,6 +255,27 @@ describeEmbeddedPostgres("heartbeat bounded retry scheduling", () => {
   }
 
 
+  it("parks the issue with one deadline: comment per hour once the per-issue retry cap is spent (OPE-4250)", async () => {
+    const runId = randomUUID(), companyId = randomUUID(), agentId = randomUUID(), issueId = randomUUID();
+    const now = new Date("2026-04-20T12:30:00.000Z");
+    await seedRetryFixture({ runId, companyId, agentId, now, errorCode: "adapter_failed", errorFamily: "transient_upstream" });
+    await db.insert(issues).values({ id: issueId, companyId, title: "Storm", status: "in_progress", assigneeAgentId: agentId });
+    await db.update(heartbeatRuns).set({ contextSnapshot: { issueId, wakeReason: "issue_assigned" } }).where(eq(heartbeatRuns.id, runId));
+    // three earlier transient runs on the same issue spend the 3/hour cap
+    for (let i = 0; i < 3; i += 1) {
+      const at = new Date(now.getTime() - (i + 1) * 60_000);
+      await db.insert(heartbeatRuns).values({ companyId, agentId, invocationSource: "automation", status: "failed",
+        errorCode: "adapter_failed", startedAt: at, finishedAt: at, scheduledRetryReason: "transient_failure",
+        scheduledRetryAttempt: 1, contextSnapshot: { issueId }, createdAt: at });
+    }
+    for (let i = 0; i < 2; i += 1) {
+      expect(await heartbeat.scheduleBoundedRetry(runId, { now, random: () => 0 })).toMatchObject({ outcome: "retry_exhausted" });
+    }
+    const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
+    expect(comments).toHaveLength(1);
+    expect(comments[0]?.body).toContain("deadline: 2026-04-20T13:00:00.000Z");
+  });
+
   it("never schedules invalid provider definitions even when a caller supplies a retry policy", async () => {
     const runId = randomUUID(), companyId = randomUUID(), agentId = randomUUID();
     const now = new Date("2026-04-20T12:00:00.000Z");
