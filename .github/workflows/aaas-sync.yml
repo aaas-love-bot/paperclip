@@ -1,0 +1,149 @@
+# AaaS sync: the one workflow of our own in this fork.
+# Daily: rebase aaas/main onto the latest upstream release into aaas/next-<release>,
+# run upstream's own CI (release-verify.yml) on that exact SHA, and only when green
+# move aaas/main (lease-protected) and build + sign the image from that same SHA.
+# Conflict or red: aaas/main stays untouched and a fork issue is opened.
+# Built-in GITHUB_TOKEN only, no stored secret, GitHub-hosted runners only.
+name: AaaS sync (release rebase, upstream CI, promote, image)
+
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: aaas-sync
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.repository_owner != 'paperclipai'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release: ${{ steps.rebase.outputs.release }}
+      sha: ${{ steps.rebase.outputs.sha }}
+      old_main: ${{ steps.rebase.outputs.old_main }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: aaas/main
+          fetch-depth: 0
+      - id: rebase
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/paperclipai/paperclip.git
+          git fetch --quiet upstream 'refs/tags/v*:refs/tags/v*'
+          REL=$(gh api repos/paperclipai/paperclip/releases/latest --jq .tag_name)
+          OLD=$(git describe --tags --abbrev=0 --match 'v*' HEAD)
+          OLD_MAIN=$(git rev-parse HEAD)
+          echo "latest release $REL, current base $OLD"
+          git log --format=%s "$OLD"..HEAD | sort > /tmp/before.txt
+          if [ "$OLD" != "$REL" ]; then
+            if ! git rebase --empty=drop --onto "$REL" "$OLD"; then
+              git rebase --abort || true
+              echo "::error::rebase onto $REL conflicts; aaas/main untouched"
+              exit 1
+            fi
+          fi
+          git log --format=%s "$REL"..HEAD | sort > /tmp/after.txt
+          {
+            echo "### Rebase onto $REL (was $OLD)"
+            echo "Patches carried: $(wc -l < /tmp/after.txt)"
+            echo "Patches dropped (the release contains them):"
+            comm -23 /tmp/before.txt /tmp/after.txt | sed 's/^/- /'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          SHA=$(git rev-parse HEAD)
+          git push --force-with-lease origin "HEAD:refs/heads/aaas/next-$REL"
+          { echo "release=$REL"; echo "sha=$SHA"; echo "old_main=$OLD_MAIN"; } >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: prepare
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/release-verify.yml
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
+
+  promote:
+    needs: [prepare, verify]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 1
+      - name: Move aaas/main to the verified SHA
+        run: |
+          set -eu
+          SHA="${{ needs.prepare.outputs.sha }}"
+          OLD="${{ needs.prepare.outputs.old_main }}"
+          if [ "$SHA" = "$OLD" ]; then echo "aaas/main already at $SHA"; exit 0; fi
+          git push --force-with-lease="refs/heads/aaas/main:$OLD" origin "$SHA:refs/heads/aaas/main"
+          echo "aaas/main moved $OLD -> $SHA (release ${{ needs.prepare.outputs.release }})" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  image:
+    needs: [prepare, verify, promote]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: exists
+        run: |
+          if docker manifest inspect "ghcr.io/${{ github.repository }}:aaas-${{ needs.prepare.outputs.sha }}" >/dev/null 2>&1; then echo "have=true" >> "$GITHUB_OUTPUT"; else echo "have=false" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.exists.outputs.have == 'false'
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - id: build
+        if: steps.exists.outputs.have == 'false'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}:aaas-${{ needs.prepare.outputs.sha }}
+            ghcr.io/${{ github.repository }}:aaas-main
+          provenance: mode=max
+          sbom: true
+      - if: steps.exists.outputs.have == 'false'
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - name: Sign by digest and print it
+        if: steps.exists.outputs.have == 'false'
+        run: |
+          cosign sign --yes "ghcr.io/${{ github.repository }}@${{ steps.build.outputs.digest }}"
+          echo "image ghcr.io/${{ github.repository }}@${{ steps.build.outputs.digest }} built from ${{ needs.prepare.outputs.sha }}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  report:
+    needs: [prepare, verify, promote, image]
+    if: ${{ always() && contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          T="aaas-sync red"
+          BODY="Run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID failed (rebase conflict, red upstream CI, or image). aaas/main was not moved by this run."
+          N=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "\"$T\" in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$N" ]; then gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "$BODY"; else gh issue create -R "$GITHUB_REPOSITORY" --title "$T" --body "$BODY"; fi
