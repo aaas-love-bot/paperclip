@@ -424,6 +424,7 @@ export const issueExecutionStageSchema = z.object({
   id: z.string().guid().optional(),
   type: z.enum(ISSUE_EXECUTION_STAGE_TYPES),
   approvalsNeeded: z.literal(1).optional().default(1),
+  selection: z.enum(["first", "least_loaded"]).optional(),
   participants: z.array(issueExecutionStageParticipantSchema).default([]),
 });
 

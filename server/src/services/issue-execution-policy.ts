@@ -53,6 +53,12 @@ type TransitionInput = {
   commentBody?: string | null;
   reviewRequest?: IssueExecutionState["reviewRequest"] | null;
   monitorExplicitlyUpdated?: boolean;
+  /**
+   * Open review load per agent id: the number of `in_review` cards where the
+   * agent is `executionState.currentParticipant`. Only read by stages with
+   * `selection: "least_loaded"`; a missing agent counts as 0.
+   */
+  participantLoads?: Record<string, number>;
 };
 
 type TransitionResult = {
@@ -375,6 +381,7 @@ export function normalizeIssueExecutionPolicy(input: unknown): IssueExecutionPol
         id: stage.id ?? randomUUID(),
         type: stage.type,
         approvalsNeeded: 1 as const,
+        ...(stage.selection === "least_loaded" ? { selection: "least_loaded" as const } : {}),
         participants: dedupedParticipants,
       };
     })
@@ -484,6 +491,7 @@ function selectStageParticipant(
   opts?: {
     preferred?: IssueExecutionStagePrincipal | null;
     exclude?: IssueExecutionStagePrincipal | null;
+    loads?: Record<string, number>;
   },
 ): IssueExecutionStagePrincipal | null {
   const participants = stage.participants.filter((participant) => !principalsEqual(participant, opts?.exclude ?? null));
@@ -492,7 +500,14 @@ function selectStageParticipant(
     const preferred = participants.find((participant) => principalsEqual(participant, opts.preferred ?? null));
     if (preferred) return preferred;
   }
-  const first = participants[0];
+  let first = participants[0];
+  if (stage.selection === "least_loaded" && first) {
+    // Strictly-less comparison keeps list order on ties (participants[0] wins).
+    const loadOf = (p: IssueExecutionStagePrincipal) => (p.type === "agent" && p.agentId ? opts?.loads?.[p.agentId] ?? 0 : 0);
+    for (const candidate of participants) {
+      if (loadOf(candidate) < loadOf(first)) first = candidate;
+    }
+  }
   return first ? { type: first.type, agentId: first.agentId ?? null, userId: first.userId ?? null } : null;
 }
 
@@ -828,6 +843,7 @@ function applyIssueExecutionStageTransition(input: TransitionInput): TransitionR
         const participant = selectStageParticipant(nextStage, {
           preferred: explicitAssignee,
           exclude: existingState?.returnAssignee ?? null,
+          loads: input.participantLoads,
         });
         if (!participant) {
           throw unprocessable(`No eligible ${nextStage.type} participant is configured for this issue`);
@@ -1001,12 +1017,16 @@ function applyIssueExecutionStageTransition(input: TransitionInput): TransitionR
 
   const returnAssignee = existingState?.returnAssignee ?? currentAssignee;
   const skippedStageIds = [...(existingState?.completedStageIds ?? [])];
+  // A new round on a least_loaded stage re-picks by current load unless the
+  // caller named a participant; other stages keep the previous reviewer.
+  const keepPreviousReviewer = (stage: IssueExecutionStage) =>
+    existingState?.status === CHANGES_REQUESTED_STATUS && stage.selection !== "least_loaded";
   let participant = selectStageParticipant(pendingStage, {
-    preferred:
-      existingState?.status === CHANGES_REQUESTED_STATUS
-        ? explicitAssignee ?? existingState.currentParticipant ?? null
-        : explicitAssignee,
+    preferred: keepPreviousReviewer(pendingStage)
+      ? explicitAssignee ?? existingState?.currentParticipant ?? null
+      : explicitAssignee,
     exclude: returnAssignee,
+    loads: input.participantLoads,
   });
   while (!participant && canAutoSkipPendingStage({ stage: pendingStage, returnAssignee, requestedStatus })) {
     skippedStageIds.push(pendingStage.id);
@@ -1027,11 +1047,11 @@ function applyIssueExecutionStageTransition(input: TransitionInput): TransitionR
       return { patch };
     }
     participant = selectStageParticipant(pendingStage, {
-      preferred:
-        existingState?.status === CHANGES_REQUESTED_STATUS
-          ? explicitAssignee ?? existingState.currentParticipant ?? null
-          : explicitAssignee,
+      preferred: keepPreviousReviewer(pendingStage)
+        ? explicitAssignee ?? existingState?.currentParticipant ?? null
+        : explicitAssignee,
       exclude: returnAssignee,
+      loads: input.participantLoads,
     });
   }
   if (!participant) {
