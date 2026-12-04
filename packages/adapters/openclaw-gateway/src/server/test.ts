@@ -61,7 +61,11 @@ function tokenFromAuthHeader(rawHeader: string | null): string | null {
 }
 
 function resolveAuthToken(config: Record<string, unknown>, headers: Record<string, string>): string | null {
-  const explicit = nonEmpty(config.authToken) ?? nonEmpty(config.token);
+  const explicit =
+    nonEmpty(config.authToken) ??
+    nonEmpty(config.token) ??
+    nonEmpty(process.env.OPENCLAW_TOKEN) ??
+    nonEmpty(process.env.OPENCLAW_GATEWAY_TOKEN);
   if (explicit) return explicit;
 
   const tokenHeader = headerMapGetIgnoreCase(headers, "x-openclaw-token");
@@ -192,7 +196,7 @@ export async function testEnvironment(
 ): Promise<AdapterEnvironmentTestResult> {
   const checks: AdapterEnvironmentCheck[] = [];
   const config = parseObject(ctx.config);
-  const urlValue = asString(config.url, "").trim();
+  const urlValue = asString(config.url, "").trim() || (process.env.OPENCLAW_GATEWAY_URL ?? "").trim();
 
   if (!urlValue) {
     checks.push({

@@ -118,6 +118,8 @@ import {
 } from "@paperclipai/adapter-opencode-local";
 import {
   execute as openclawGatewayExecute,
+  listOpenClawGatewaySkills,
+  syncOpenClawGatewaySkills,
   testEnvironment as openclawGatewayTestEnvironment,
 } from "@paperclipai/adapter-openclaw-gateway/server";
 import {
@@ -960,9 +962,11 @@ const openclawGatewayAdapter: ServerAdapterModule = {
   type: "openclaw_gateway",
   runtimeToolDelivery: "invocation_context",
   execute: openclawGatewayExecute,
+  listSkills: listOpenClawGatewaySkills,
+  syncSkills: syncOpenClawGatewaySkills,
   testEnvironment: openclawGatewayTestEnvironment,
   models: openclawGatewayModels,
-  supportsLocalAgentJwt: false,
+  supportsLocalAgentJwt: true,
   supportsInstructionsBundle: false,
   requiresMaterializedRuntimeSkills: false,
   agentConfigurationDoc: openclawGatewayAgentConfigurationDoc,

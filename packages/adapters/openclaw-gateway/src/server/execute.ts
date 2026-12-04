@@ -19,6 +19,8 @@ import {
 } from "@paperclipai/adapter-utils/server-utils";
 import crypto, { randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
+import { withSkillsBlock } from "./skills.js";
+import { isTransientGatewayFailure, type AgentRequestStage } from "./transient-error.js";
 
 type SessionKeyStrategy = "fixed" | "issue" | "run";
 
@@ -252,7 +254,7 @@ function resolveAuthToken(config: Record<string, unknown>, headers: Record<strin
   if (fromHeader) return fromHeader;
 
   // Fallback to environment variable
-  return nonEmpty(process.env.OPENCLAW_TOKEN);
+  return nonEmpty(process.env.OPENCLAW_TOKEN) ?? nonEmpty(process.env.OPENCLAW_GATEWAY_TOKEN);
 }
 
 function isSensitiveLogKey(key: string): boolean {
@@ -377,6 +379,7 @@ function buildWakeText(
   structuredWakePrompt: string,
   claimedApiKeyPath: string,
   conversationTaskMarkdown?: string,
+  runApiKey?: string | null,
 ): string {
   const orderedKeys = [
     "PAPERCLIP_RUN_ID",
@@ -398,6 +401,8 @@ function buildWakeText(
     envLines.push(`${key}=${value}`);
   }
 
+  if (runApiKey) envLines.push(`PAPERCLIP_API_KEY=${runApiKey}`);
+
   const issueIdHint = payload.taskId ?? payload.issueId ?? "";
   const apiBaseHint = paperclipEnv.PAPERCLIP_API_URL ?? "<set PAPERCLIP_API_URL>";
 
@@ -406,7 +411,9 @@ function buildWakeText(
       "Paperclip conversation turn for a cloud adapter.",
       "Set these values in your run context:",
       ...envLines,
-      `Load PAPERCLIP_API_KEY from ${claimedApiKeyPath} (the token saved after claim-api-key).`,
+      runApiKey
+        ? "PAPERCLIP_API_KEY above is your run-scoped key; never print it."
+        : `Load PAPERCLIP_API_KEY from ${claimedApiKeyPath} (the token saved after claim-api-key).`,
       "Use Authorization: Bearer $PAPERCLIP_API_KEY on every API call and X-Paperclip-Run-Id: $PAPERCLIP_RUN_ID on every mutation.",
       "Follow the supplied chat mode directive. Keep this conversation available for the next message.",
       structuredWakePrompt,
@@ -421,9 +428,11 @@ function buildWakeText(
     "",
     "Set these values in your run context:",
     ...envLines,
-    `PAPERCLIP_API_KEY=<token from ${claimedApiKeyPath}>`,
+    ...(runApiKey ? [] : [`PAPERCLIP_API_KEY=<token from ${claimedApiKeyPath}>`]),
     "",
-    `Load PAPERCLIP_API_KEY from ${claimedApiKeyPath} (the token you saved after claim-api-key).`,
+    runApiKey
+      ? "PAPERCLIP_API_KEY above is your run-scoped key; never print it."
+      : `Load PAPERCLIP_API_KEY from ${claimedApiKeyPath} (the token you saved after claim-api-key).`,
     "",
     `api_base=${apiBaseHint}`,
     `task_id=${payload.taskId ?? ""}`,
@@ -1046,7 +1055,7 @@ function extractResultText(value: unknown): string | null {
 }
 
 export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExecutionResult> {
-  const urlValue = asString(ctx.config.url, "").trim();
+  const urlValue = asString(ctx.config.url, "").trim() || (process.env.OPENCLAW_GATEWAY_URL ?? "").trim();
   if (!urlValue) {
     return {
       exitCode: 1,
@@ -1118,7 +1127,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     : stringifyPaperclipWakePayload(ctx.context.paperclipWake, {
         omitIssueDescription: Boolean(taskContextNote),
       });
-  const wakeText = buildWakeText(
+  const wakeTextBase = buildWakeText(
     wakePayload,
     paperclipEnv,
     structuredWakeJson
@@ -1126,11 +1135,13 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       : structuredWakePrompt,
     resolveClaimedApiKeyPath(ctx.config.claimedApiKeyPath),
     taskContextNote || undefined,
+    nonEmpty(ctx.config.claimedApiKeyPath) ? undefined : nonEmpty(ctx.authToken),
   );
+  const wakeText = withSkillsBlock(wakeTextBase, ctx.config, paperclipEnv);
 
   const sessionKeyStrategy = normalizeSessionKeyStrategy(ctx.config.sessionKeyStrategy);
   const configuredSessionKey = nonEmpty(ctx.config.sessionKey);
-  const configuredAgentId = nonEmpty(ctx.config.agentId);
+  const configuredAgentId = nonEmpty(ctx.config.agentId) ?? nonEmpty(process.env.OPENCLAW_GATEWAY_AGENT_ID);
   const sessionKey = resolveSessionKey({
     strategy: sessionKeyStrategy,
     configuredSessionKey,
@@ -1188,6 +1199,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
 
   const autoPairOnFirstConnect = parseBoolean(ctx.config.autoPairOnFirstConnect, true);
   let autoPairAttempted = false;
+  let pairingWaitCount = 0;
   let latestResultPayload: unknown = null;
   let retryCount = 0;
   let dispatchReported = false;
@@ -1204,6 +1216,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     const assistantChunks: string[] = [];
     let lifecycleError: string | null = null;
     let deviceIdentity: GatewayDeviceIdentity | null = null;
+    let agentStage: AgentRequestStage = "not_sent";
 
     const onEvent = async (frame: GatewayEventFrame) => {
       if (frame.event !== "agent") {
@@ -1331,9 +1344,18 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       // once it is sent, retrying would be unsafe because the gateway may have
       // accepted work even if the response is lost.
       reportDispatch();
-      const acceptedPayload = await client.request<Record<string, unknown>>("agent", agentParams, {
-        timeoutMs: connectTimeoutMs,
-      });
+      agentStage = "sent";
+      let acceptedPayload: Record<string, unknown>;
+      try {
+        acceptedPayload = await client.request<Record<string, unknown>>("agent", agentParams, {
+          timeoutMs: connectTimeoutMs,
+        });
+      } catch (agentErr) {
+        // An explicit gateway answer means the work was not accepted.
+        if ((agentErr as GatewayResponseError).gatewayCode) agentStage = "rejected";
+        throw agentErr;
+      }
+      agentStage = "accepted";
 
       latestResultPayload = acceptedPayload;
 
@@ -1492,6 +1514,20 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         );
       }
 
+      const pairingWaitMax = Math.max(
+        0,
+        Number.parseInt(process.env.OPENCLAW_GATEWAY_PAIRING_WAIT_RETRIES ?? "0", 10) || 0,
+      );
+      if (pairingRequired && !disableDeviceAuth && !dispatchReported && pairingWaitCount < pairingWaitMax) {
+        pairingWaitCount++;
+        await ctx.onLog(
+          "stdout",
+          `[openclaw-gateway] pairing pending, waiting for the gateway approver, retry ${pairingWaitCount}/${pairingWaitMax} after 5000ms\n`,
+        );
+        await new Promise((r) => setTimeout(r, 5000));
+        continue;
+      }
+
       // Retry transient errors (connection refused, reset, socket hang up)
       const isTransient =
         !pairingRequired &&
@@ -1527,6 +1563,22 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           : pairingRequired
             ? "openclaw_gateway_pairing_required"
             : "openclaw_gateway_request_failed",
+        ...(isTransientGatewayFailure({
+          message,
+          stage: agentStage,
+          gatewayCode: (err as GatewayResponseError).gatewayCode ?? null,
+          gatewayDetails: (err as GatewayResponseError).gatewayDetails ?? null,
+        })
+          ? {
+              errorFamily: "transient_upstream" as const,
+              // The classifier proved the gateway never accepted the work. The
+              // server holds a failed legacy run for reconciliation unless it
+              // has this evidence, and a held run never gets the bounded retry
+              // (legacyExecutionNeedsReconciliation), only an unbounded
+              // recovery action that leaves scheduledRetryAttempt at 0.
+              executionRecovery: { kind: "bootstrap" as const, providerWorkStarted: false as const },
+            }
+          : {}),
         resultJson: asRecord(latestResultPayload),
       };
     } finally {
