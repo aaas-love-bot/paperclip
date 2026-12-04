@@ -1,5 +1,5 @@
 import { notifyLiveRunRecovery } from "./live-run-recovery-notifications.js";
-import { and, eq, gt, isNull, lte, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, gt, isNull, lte, sql, type SQL } from "drizzle-orm";
 import { controllerLeaseDb, heartbeatRuns, type Db } from "@paperclipai/db";
 import type { LegacyControllerLeaseLossCause, LegacyControllerLeaseLossTiming } from "./run-cancellation.js";
 import { randomUUID } from "node:crypto";
@@ -343,45 +343,6 @@ export async function settleLegacyControllerLease(db: Db, record: InProgressReco
       .returning({ id: heartbeatRuns.id });
     return updated.length ? { settled: true, reason: context.proof.reason } : { settled: false, reason: "lease_no_longer_held" };
   });
-}
-
-/**
- * Settle a cancelled legacy run whose controller died before it could write
- * `execution_stage = 'settled'` (its `finally` block never ran). Every other
- * reconciler here matches `status = 'running'`, so without this the run keeps
- * `agentExecutionsHaveStopped` false and an agent pause never finishes.
- *
- * Same evidence as `revokeExpiredLegacyController`, for `status = 'cancelled'`:
- * the controller lease has expired, no child process is recorded, and the
- * controller is gone: its recorded process is proven gone, or its lease lapsed
- * longer than LEGACY_LIVE_OWNER_SETTLE_GRACE_MS ago (a live owner unwinds a
- * cancelled run within that grace). The write is a compare-and-swap on the
- * boot id, so an owner that renewed or settled meanwhile wins.
- */
-export async function settleCancelledLegacyRunWithDeadController(db: Db, run: Run, now: Date = new Date()): Promise<boolean> {
-  if (run.runtimeMode !== "legacy" || run.status !== "cancelled" || run.executionStage === "settled"
-    || run.processPid || run.processGroupId) return false;
-  const lapsedAt = run.controllerLeaseExpiresAt ?? run.updatedAt;
-  if (run.controllerLeaseExpiresAt && run.controllerLeaseExpiresAt > now) return false;
-  const stamp = finishedLegacyControllerOwnerStamp(run);
-  const proof = stamp ? await proveOwnerGone(stamp) : null;
-  const provenGone = proof?.verdict === "gone";
-  if (!provenGone && now.getTime() - new Date(lapsedAt).getTime() < LEGACY_LIVE_OWNER_SETTLE_GRACE_MS) return false;
-  const evidence = { at: now.toISOString(), reason: provenGone ? "controller_proven_gone" : "controller_lease_lapsed",
-    controllerBootId: run.controllerBootId ?? null, leaseExpiredAt: run.controllerLeaseExpiresAt?.toISOString() ?? null };
-  const [settled] = await db.update(heartbeatRuns).set({
-    executionStage: "settled",
-    controllerLeaseExpiresAt: null,
-    resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb) ||
-      ${JSON.stringify({ deadControllerSettlement: evidence })}::jsonb`,
-  }).where(and(eq(heartbeatRuns.id, run.id), eq(heartbeatRuns.companyId, run.companyId),
-    eq(heartbeatRuns.runtimeMode, "legacy"), eq(heartbeatRuns.status, "cancelled"),
-    sql`${heartbeatRuns.executionStage} is distinct from 'settled'`,
-    isNull(heartbeatRuns.processPid), isNull(heartbeatRuns.processGroupId),
-    run.controllerBootId ? eq(heartbeatRuns.controllerBootId, run.controllerBootId) : isNull(heartbeatRuns.controllerBootId),
-    or(isNull(heartbeatRuns.controllerLeaseExpiresAt), lte(heartbeatRuns.controllerLeaseExpiresAt, sql`clock_timestamp()`))))
-    .returning({ id: heartbeatRuns.id });
-  return Boolean(settled);
 }
 
 export async function revokeExpiredLegacyController(db: Db, run: Run): Promise<boolean> {
