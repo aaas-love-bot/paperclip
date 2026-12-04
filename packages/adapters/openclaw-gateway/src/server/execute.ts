@@ -380,6 +380,7 @@ function buildWakeText(
   claimedApiKeyPath: string,
   conversationTaskMarkdown?: string,
   runApiKey?: string | null,
+  runKeyInExecEnv = false,
 ): string {
   const orderedKeys = [
     "PAPERCLIP_RUN_ID",
@@ -402,6 +403,7 @@ function buildWakeText(
   }
 
   if (runApiKey) envLines.push(`PAPERCLIP_API_KEY=${runApiKey}`);
+  if (runKeyInExecEnv) envLines.push("PAPERCLIP_API_KEY is set in the exec environment for this run only; never print it or write it to a file.");
 
   const issueIdHint = payload.taskId ?? payload.issueId ?? "";
   const apiBaseHint = paperclipEnv.PAPERCLIP_API_URL ?? "<set PAPERCLIP_API_URL>";
@@ -1127,6 +1129,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     : stringifyPaperclipWakePayload(ctx.context.paperclipWake, {
         omitIssueDescription: Boolean(taskContextNote),
       });
+  const runKeyMethod = nonEmpty(ctx.config.runKeyMethod) && !nonEmpty(ctx.config.claimedApiKeyPath) && nonEmpty(ctx.authToken)
+    ? nonEmpty(ctx.config.runKeyMethod)
+    : null;
   const wakeTextBase = buildWakeText(
     wakePayload,
     paperclipEnv,
@@ -1135,7 +1140,8 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       : structuredWakePrompt,
     resolveClaimedApiKeyPath(ctx.config.claimedApiKeyPath),
     taskContextNote || undefined,
-    nonEmpty(ctx.config.claimedApiKeyPath) ? undefined : nonEmpty(ctx.authToken),
+    nonEmpty(ctx.config.claimedApiKeyPath) || runKeyMethod ? undefined : nonEmpty(ctx.authToken),
+    Boolean(runKeyMethod),
   );
   const wakeText = withSkillsBlock(wakeTextBase, ctx.config, paperclipEnv);
 
@@ -1343,6 +1349,10 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       // setup and backoff. The first agent request is the remote-work boundary:
       // once it is sent, retrying would be unsafe because the gateway may have
       // accepted work even if the response is lost.
+      if (runKeyMethod) {
+        // Gateway plugin keeps the run token in memory per session; nothing hits disk.
+        await client.request(runKeyMethod, { sessionKey, token: nonEmpty(ctx.authToken), ttlSec: 3600 }, { timeoutMs: connectTimeoutMs });
+      }
       reportDispatch();
       agentStage = "sent";
       let acceptedPayload: Record<string, unknown>;
