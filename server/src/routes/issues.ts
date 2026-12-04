@@ -15429,11 +15429,16 @@ export function issueRoutes(
         // the execution lock, the native tool binding and finalizer stop acting
         // for a task the run no longer owns, and later REST mutations from the
         // outgoing run are rejected (assertHandedOffRunTaskOwnership).
+        // The same holds for a hand-off to another agent of the same company
+        // (OPE-8509): the peer is woken on the new assignment, the outgoing run
+        // finishes its turn without task authority.
+        const handoffTargetIsPerson = nextAssigneeAgentId === null && typeof nextAssigneeUserId === "string";
+        const handoffTargetIsPeerAgent = typeof nextAssigneeAgentId === "string" &&
+          nextAssigneeAgentId !== existing.assigneeAgentId && !nextAssigneeUserId;
         const isHumanSelfHandoff =
           req.actor.type === "agent" &&
           req.actor.source === "agent_jwt" &&
-          nextAssigneeAgentId === null &&
-          typeof nextAssigneeUserId === "string" &&
+          (handoffTargetIsPerson || handoffTargetIsPeerAgent) &&
           req.actor.agentId === existing.assigneeAgentId &&
           (runToStopForReassignment?.runtimeMode === "legacy" || runToStopForReassignment?.runtimeMode === "native") &&
           runToStopForReassignment.id === req.actor.runId &&
@@ -15445,7 +15450,8 @@ export function issueRoutes(
         // leaves the record unused: the fence also requires the person to own it.
         if (isHumanSelfHandoff && runToStopForReassignment.runtimeMode === "native" &&
             !await recordNativeHumanSelfHandoff(db, { companyId: existing.companyId, runId: runToStopForReassignment.id,
-              agentId: runToStopForReassignment.agentId, issueId: existing.id, assigneeUserId: nextAssigneeUserId as string })) {
+              agentId: runToStopForReassignment.agentId, issueId: existing.id,
+              ...(handoffTargetIsPeerAgent ? { assigneeAgentId: nextAssigneeAgentId as string } : { assigneeUserId: nextAssigneeUserId as string }) })) {
           // The run is no longer the running native run of this task: do not
           // save an assignment its own terminal fence would then refuse.
           throw conflict("The run handing off this task is no longer running it. Read the task again and retry.", {

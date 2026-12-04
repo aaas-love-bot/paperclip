@@ -11,9 +11,15 @@ import { heartbeatRuns, type Db } from "@paperclipai/db";
 export const NATIVE_HUMAN_SELF_HANDOFF_KEY = "humanSelfHandoff";
 
 export async function recordNativeHumanSelfHandoff(db: Db, input: {
-  companyId: string; runId: string; agentId: string; issueId: string; assigneeUserId: string;
+  companyId: string; runId: string; agentId: string; issueId: string;
+  /** Exactly one of the two names the new owner: a person or a peer agent (OPE-8509). */
+  assigneeUserId?: string; assigneeAgentId?: string;
 }): Promise<boolean> {
-  const record = { issueId: input.issueId, assigneeUserId: input.assigneeUserId, recordedAt: new Date().toISOString() };
+  const record = {
+    issueId: input.issueId,
+    ...(input.assigneeAgentId ? { assigneeAgentId: input.assigneeAgentId } : { assigneeUserId: input.assigneeUserId }),
+    recordedAt: new Date().toISOString(),
+  };
   const updated = await db.update(heartbeatRuns)
     .set({ resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb)
       || jsonb_build_object(${NATIVE_HUMAN_SELF_HANDOFF_KEY}::text, ${JSON.stringify(record)}::jsonb)` })
@@ -29,10 +35,12 @@ export function nativeRunHandedOffTask(
   resultJson: unknown,
   issue: { id: string; assigneeAgentId: string | null; assigneeUserId: string | null },
 ): boolean {
-  if (issue.assigneeAgentId !== null || !issue.assigneeUserId) return false;
   const handoff = resultJson && typeof resultJson === "object"
     ? (resultJson as Record<string, unknown>)[NATIVE_HUMAN_SELF_HANDOFF_KEY] : null;
   if (!handoff || typeof handoff !== "object") return false;
-  const { issueId, assigneeUserId } = handoff as Record<string, unknown>;
-  return issueId === issue.id && assigneeUserId === issue.assigneeUserId;
+  const { issueId, assigneeUserId, assigneeAgentId } = handoff as Record<string, unknown>;
+  if (issueId !== issue.id) return false;
+  // Handed to a peer agent: the task still belongs to exactly that agent.
+  if (issue.assigneeAgentId !== null) return typeof assigneeAgentId === "string" && assigneeAgentId === issue.assigneeAgentId;
+  return Boolean(issue.assigneeUserId) && assigneeUserId === issue.assigneeUserId;
 }
