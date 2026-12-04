@@ -143,6 +143,39 @@ describe("openclaw_gateway execute dispatch boundary", () => {
     expect(prompt).not.toContain("GET /api/issues/{issueId}/comments");
   });
 
+  it("falls back to OPENCLAW_GATEWAY_URL and carries the run token in the wake text", async () => {
+    vi.stubEnv("OPENCLAW_GATEWAY_URL", "ws://127.0.0.1:18789");
+    try {
+      const ctx = createContext();
+      ctx.config = { disableDeviceAuth: true, timeoutSec: 1 };
+      ctx.authToken = "run-token-xyz";
+      const result = await execute(ctx);
+      expect(result.exitCode).toBe(0);
+      const prompt = websocketState.messages[0]!;
+      expect(prompt).toContain("PAPERCLIP_API_KEY=run-token-xyz");
+      expect(prompt).not.toContain("claim-api-key");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("keeps the claimed key file instructions when claimedApiKeyPath is set", async () => {
+    const ctx = createContext();
+    ctx.config = { ...ctx.config, claimedApiKeyPath: "/tmp/key.json" };
+    ctx.authToken = "run-token-xyz";
+    await execute(ctx);
+    const prompt = websocketState.messages[0]!;
+    expect(prompt).not.toContain("run-token-xyz");
+    expect(prompt).toContain("/tmp/key.json");
+  });
+
+  it("fails without url when OPENCLAW_GATEWAY_URL is unset", async () => {
+    const ctx = createContext();
+    ctx.config = { disableDeviceAuth: true };
+    const result = await execute(ctx);
+    expect(result.exitCode).toBe(1);
+  });
+
   it("sends assignment context on an ordinary gateway task turn", async () => {
     const ctx = createContext();
     ctx.context = createPromptContextFixture();

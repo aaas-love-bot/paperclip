@@ -253,7 +253,7 @@ function resolveAuthToken(config: Record<string, unknown>, headers: Record<strin
   if (fromHeader) return fromHeader;
 
   // Fallback to environment variable
-  return nonEmpty(process.env.OPENCLAW_TOKEN);
+  return nonEmpty(process.env.OPENCLAW_TOKEN) ?? nonEmpty(process.env.OPENCLAW_GATEWAY_TOKEN);
 }
 
 function isSensitiveLogKey(key: string): boolean {
@@ -378,6 +378,7 @@ function buildWakeText(
   structuredWakePrompt: string,
   claimedApiKeyPath: string,
   conversationTaskMarkdown?: string,
+  runApiKey?: string | null,
 ): string {
   const orderedKeys = [
     "PAPERCLIP_RUN_ID",
@@ -399,6 +400,8 @@ function buildWakeText(
     envLines.push(`${key}=${value}`);
   }
 
+  if (runApiKey) envLines.push(`PAPERCLIP_API_KEY=${runApiKey}`);
+
   const issueIdHint = payload.taskId ?? payload.issueId ?? "";
   const apiBaseHint = paperclipEnv.PAPERCLIP_API_URL ?? "<set PAPERCLIP_API_URL>";
 
@@ -407,7 +410,9 @@ function buildWakeText(
       "Paperclip conversation turn for a cloud adapter.",
       "Set these values in your run context:",
       ...envLines,
-      `Load PAPERCLIP_API_KEY from ${claimedApiKeyPath} (the token saved after claim-api-key).`,
+      runApiKey
+        ? "PAPERCLIP_API_KEY above is your run-scoped key; never print it."
+        : `Load PAPERCLIP_API_KEY from ${claimedApiKeyPath} (the token saved after claim-api-key).`,
       "Use Authorization: Bearer $PAPERCLIP_API_KEY on every API call and X-Paperclip-Run-Id: $PAPERCLIP_RUN_ID on every mutation.",
       "Follow the supplied chat mode directive. Keep this conversation available for the next message.",
       structuredWakePrompt,
@@ -422,9 +427,11 @@ function buildWakeText(
     "",
     "Set these values in your run context:",
     ...envLines,
-    `PAPERCLIP_API_KEY=<token from ${claimedApiKeyPath}>`,
+    ...(runApiKey ? [] : [`PAPERCLIP_API_KEY=<token from ${claimedApiKeyPath}>`]),
     "",
-    `Load PAPERCLIP_API_KEY from ${claimedApiKeyPath} (the token you saved after claim-api-key).`,
+    runApiKey
+      ? "PAPERCLIP_API_KEY above is your run-scoped key; never print it."
+      : `Load PAPERCLIP_API_KEY from ${claimedApiKeyPath} (the token you saved after claim-api-key).`,
     "",
     `api_base=${apiBaseHint}`,
     `task_id=${payload.taskId ?? ""}`,
@@ -1047,7 +1054,7 @@ function extractResultText(value: unknown): string | null {
 }
 
 export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExecutionResult> {
-  const urlValue = asString(ctx.config.url, "").trim();
+  const urlValue = asString(ctx.config.url, "").trim() || (process.env.OPENCLAW_GATEWAY_URL ?? "").trim();
   if (!urlValue) {
     return {
       exitCode: 1,
@@ -1127,11 +1134,12 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       : structuredWakePrompt,
     resolveClaimedApiKeyPath(ctx.config.claimedApiKeyPath),
     taskContextNote || undefined,
+    nonEmpty(ctx.config.claimedApiKeyPath) ? undefined : nonEmpty(ctx.authToken),
   );
 
   const sessionKeyStrategy = normalizeSessionKeyStrategy(ctx.config.sessionKeyStrategy);
   const configuredSessionKey = nonEmpty(ctx.config.sessionKey);
-  const configuredAgentId = nonEmpty(ctx.config.agentId);
+  const configuredAgentId = nonEmpty(ctx.config.agentId) ?? nonEmpty(process.env.OPENCLAW_GATEWAY_AGENT_ID);
   const sessionKey = resolveSessionKey({
     strategy: sessionKeyStrategy,
     configuredSessionKey,
@@ -1189,6 +1197,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
 
   const autoPairOnFirstConnect = parseBoolean(ctx.config.autoPairOnFirstConnect, true);
   let autoPairAttempted = false;
+  let pairingWaitCount = 0;
   let latestResultPayload: unknown = null;
   let retryCount = 0;
   let dispatchReported = false;
@@ -1501,6 +1510,20 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           "stderr",
           `[openclaw-gateway] auto-pairing failed: ${pairResult.reason}\n`,
         );
+      }
+
+      const pairingWaitMax = Math.max(
+        0,
+        Number.parseInt(process.env.OPENCLAW_GATEWAY_PAIRING_WAIT_RETRIES ?? "0", 10) || 0,
+      );
+      if (pairingRequired && !disableDeviceAuth && !dispatchReported && pairingWaitCount < pairingWaitMax) {
+        pairingWaitCount++;
+        await ctx.onLog(
+          "stdout",
+          `[openclaw-gateway] pairing pending, waiting for the gateway approver, retry ${pairingWaitCount}/${pairingWaitMax} after 5000ms\n`,
+        );
+        await new Promise((r) => setTimeout(r, 5000));
+        continue;
       }
 
       // Retry transient errors (connection refused, reset, socket hang up)
