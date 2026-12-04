@@ -1,4 +1,5 @@
 import { assertAgentInteraction } from "../services/agent-interaction-policy.js";
+import { shouldIgnoreAgentReopen } from "../services/closed-issue-wake-gate.js";
 import { isAppQuestionCardKey } from "../services/mcp-elicitation.js";
 import { listStalledDependencies } from "../services/recovery/blocker-stall-wakeups.js";
 import { confirmMcpAttachmentCleanup, recordMcpAttachmentCleanup, type McpAttachmentCleanup } from "../services/public-mcp/upload-cleanup.js";
@@ -14960,7 +14961,8 @@ export function issueRoutes(
       const effectiveMoveToTodoRequested =
         !assigneeSelfCommentOnTerminal &&
         !(isBlocked && !!commentBody && (await getExecutionBlocker(db, existing.companyId, existing.id))?.workspaceRepairRequired) &&
-        (explicitMoveToTodoRequested ||
+        ((explicitMoveToTodoRequested &&
+          !shouldIgnoreAgentReopen({ actorType: actor.actorType, issueStatus: existing.status })) ||
           (!!commentBody &&
             shouldImplicitlyMoveCommentedIssueToTodo({
               issueStatus: existing.status,
@@ -19510,7 +19512,8 @@ export function issueRoutes(
       const effectiveMoveToTodoRequested =
         !assigneeSelfCommentOnTerminal &&
         !(isBlocked && (await getExecutionBlocker(db, issue.companyId, issue.id))?.workspaceRepairRequired) &&
-        (explicitMoveToTodoRequested ||
+        ((explicitMoveToTodoRequested &&
+          !shouldIgnoreAgentReopen({ actorType: actor.actorType, issueStatus: issue.status })) ||
           shouldImplicitlyMoveCommentedIssueToTodo({
             issueStatus: issue.status,
             assigneeAgentId: issue.assigneeAgentId,
