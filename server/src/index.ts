@@ -1003,6 +1003,7 @@ async function startServerWithDatabaseTeardown(
       ? async () => (await runServerDatabaseBackup("idle")) !== null
       : undefined,
     cloudWarmStandby: isWarmStandby,
+    backgroundWorkersEnabled: config.backgroundWorkersEnabled,
     uiMode,
     serverPort: listenPort,
     storageService,
