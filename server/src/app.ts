@@ -471,6 +471,7 @@ export async function createApp(
   db: Db,
   opts: {
     cloudWarmStandby?: CloudWarmStandby;
+    backgroundWorkersEnabled?: boolean;
     uiMode: UiMode;
     serverPort: number;
     storageService: StorageService;
@@ -1333,6 +1334,7 @@ export async function createApp(
   jobCoordinator.start();
   const deliveryWork = createDeliveryWorkCoordinator({
     owner: db,
+    enabled: opts.backgroundWorkersEnabled,
     canRun: () => !isWarmStandby() && !isIdleTaskDrainActive(),
     canReconcile: () => !isWarmStandby(),
     onError: (err, queue) => logger.error({ err, queue }, "Delivery reconciliation failed"),
