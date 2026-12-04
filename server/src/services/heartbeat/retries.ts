@@ -646,22 +646,22 @@ export function createHeartbeatRetries(db: Db, dependencies: HeartbeatRetryDepen
         payload: exhaustion,
         retryExhaustion: exhaustion,
       });
-      if (taskCapSpent && issueId) {
+      if (taskCapSpent && transientIssueId) {
         // Park: one system comment per hour with a deadline, so a failure storm
         // leaves a single note instead of one per wake (OPE-4250).
         const hourKey = Math.floor(now.getTime() / 3_600_000);
-        const clientRequestId = `task-cap-park:${issueId}:${hourKey}`;
+        const clientRequestId = `task-cap-park:${transientIssueId}:${hourKey}`;
         const [already] = await db.select({ id: issueComments.id }).from(issueComments)
-          .where(and(eq(issueComments.issueId, issueId), eq(issueComments.clientRequestId, clientRequestId)))
+          .where(and(eq(issueComments.issueId, transientIssueId), eq(issueComments.clientRequestId, clientRequestId)))
           .limit(1);
         if (!already) await db.insert(issueComments).values({
           companyId: run.companyId,
-          issueId,
+          issueId: transientIssueId,
           authorType: "system",
           clientRequestId,
           body: `Automatic retries paused: the per-issue cap of 3 infra-failure retries per hour is spent. deadline: ${new Date((hourKey + 1) * 3_600_000).toISOString()}, the next automatic retry may run then.`,
         }).catch((error) => {
-          logger.warn({ err: error, runId: run.id, issueId }, "failed to post task-cap park comment");
+          logger.warn({ err: error, runId: run.id, issueId: transientIssueId }, "failed to post task-cap park comment");
         });
       }
       if (retryReason === INTERACTION_CONTINUATION_INFRA_RETRY_REASON || (retryReason === STORAGE_UNAVAILABLE_WAIT_RETRY_REASON
