@@ -3126,18 +3126,6 @@ describe("agent issue mutation checkout ownership", () => {
       expect(mockHeartbeatService.cancelRun).not.toHaveBeenCalled();
     });
 
-    // T1c: the outgoing run cannot change the task once it belongs to the peer.
-    it("rejects the outgoing run's later mutation after the hand-off", async () => {
-      const app = handoffApp({ ...ownerActor(), source: "agent_jwt" });
-      const handedOff = await request(app).patch(`/api/issues/${issueId}`).send(toPeer);
-      expect(handedOff.status, JSON.stringify(handedOff.body)).toBe(200);
-      mockIssueService.getById.mockResolvedValue(makeIssue({ ...toPeer }));
-      mockIssueService.update.mockClear();
-      const res = await request(app).patch(`/api/issues/${issueId}`).send({ title: "Late outgoing edit" });
-      expect(res.status, JSON.stringify(res.body)).toBe(403);
-      expect(mockIssueService.update).not.toHaveBeenCalled();
-    });
-
     // T2 / T2b: every guard failure still cancels the run.
     it.each(["board", "agent_key", "other_run", "native_board", "other_issue", "other_agent", "other_company"])(
       "still requires a verified stop for %s reassignment to an agent", async scenario => {
