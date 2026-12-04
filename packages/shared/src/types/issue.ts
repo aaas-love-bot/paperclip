@@ -767,10 +767,14 @@ export interface IssueExecutionStageParticipant extends IssueExecutionStagePrinc
   id: string;
 }
 
+export type IssueExecutionStageSelection = "first" | "least_loaded";
+
 export interface IssueExecutionStage {
   id: string;
   type: IssueExecutionStageType;
   approvalsNeeded: 1;
+  /** How a participant is picked on stage entry. Absent means "first" (participants[0]). */
+  selection?: IssueExecutionStageSelection;
   participants: IssueExecutionStageParticipant[];
 }
 

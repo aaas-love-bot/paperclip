@@ -381,6 +381,7 @@ import {
   redactIssueMonitorExternalRef,
   setIssueExecutionPolicyMonitorScheduledBy,
 } from "../services/issue-execution-policy.js";
+import { loadReviewParticipantLoads } from "../services/issue-execution-participant-loads.js";
 import { buildExecutionWorkspaceAdapterConfig, parseProjectExecutionWorkspacePolicy, parseIssueExecutionWorkspaceSettings } from "../services/execution-workspace-policy.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
 import {
@@ -15133,9 +15134,13 @@ export function issueRoutes(
         req.body.executionPolicy !== undefined && monitorChanged,
       );
 
+      const participantLoads = expectedStatusVersion !== undefined
+        ? undefined
+        : await loadReviewParticipantLoads(db, existing.companyId, nextExecutionPolicy);
       const transition: ReturnType<typeof applyIssueExecutionPolicyTransition> = expectedStatusVersion !== undefined
         ? { patch: {} }
         : applyIssueExecutionPolicyTransition({
+        participantLoads,
         issue: existing,
         policy: nextExecutionPolicy,
         previousPolicy: previousExecutionPolicy,
@@ -19721,7 +19726,9 @@ export function issueRoutes(
       let comment: Awaited<ReturnType<typeof svc.addComment>>;
       let fastResponseEnqueued = false;
       if (shouldAutoApproveReviewComment) {
+        const participantLoads = await loadReviewParticipantLoads(db, currentIssue.companyId, currentExecutionPolicy);
         const transition = applyIssueExecutionPolicyTransition({
+          participantLoads,
           issue: currentIssue,
           policy: currentExecutionPolicy,
           requestedStatus: "done",
