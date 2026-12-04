@@ -1567,7 +1567,15 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           gatewayCode: (err as GatewayResponseError).gatewayCode ?? null,
           gatewayDetails: (err as GatewayResponseError).gatewayDetails ?? null,
         })
-          ? { errorFamily: "transient_upstream" as const }
+          ? {
+              errorFamily: "transient_upstream" as const,
+              // The classifier proved the gateway never accepted the work. The
+              // server holds a failed legacy run for reconciliation unless it
+              // has this evidence, and a held run never gets the bounded retry
+              // (legacyExecutionNeedsReconciliation), only an unbounded
+              // recovery action that leaves scheduledRetryAttempt at 0.
+              executionRecovery: { kind: "bootstrap" as const, providerWorkStarted: false as const },
+            }
           : {}),
         resultJson: asRecord(latestResultPayload),
       };
