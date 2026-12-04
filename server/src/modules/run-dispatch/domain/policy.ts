@@ -4,6 +4,7 @@
 // The caller reads the database, the clock, and the agent's invokability,
 // then packs the result into a facts object. This file only branches on
 // that facts object; it never queries a database or reads the clock.
+import { shouldSkipDispositionRepairForStatus } from "../../../services/closed-issue-wake-gate.js";
 
 /** The retry reason a run carries, reduced to the kinds a gate cares about. */
 export type RetryReasonKind =
@@ -63,6 +64,7 @@ export type ScheduledRetryGateErrorCode =
   | "issue_paused"
   | "issue_dependencies_blocked"
   | "issue_disposition_repair_superseded"
+  | "issue_disposition_repair_closed_issue"
   | "issue_waiting_for_response";
 
 export type GateDecision =
@@ -319,6 +321,19 @@ export function decideScheduledRetryGate(
       errorCode: "issue_not_found",
       issueId: facts.issueId,
       details: { issueId: facts.issueId },
+    };
+  }
+
+  if (
+    facts.retryReasonKind === "disposition_repair" &&
+    shouldSkipDispositionRepairForStatus(facts.issueStatus)
+  ) {
+    return {
+      allowed: false,
+      reason: `Scheduled disposition repair suppressed because the issue is ${facts.issueStatus}`,
+      errorCode: "issue_disposition_repair_closed_issue",
+      issueId: facts.issueId,
+      details: { issueId: facts.issueId, currentStatus: facts.issueStatus },
     };
   }
 
