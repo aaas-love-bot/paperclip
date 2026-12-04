@@ -19,6 +19,7 @@ import {
 } from "@paperclipai/adapter-utils/server-utils";
 import crypto, { randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
+import { withSkillsBlock } from "./skills.js";
 import { isTransientGatewayFailure, type AgentRequestStage } from "./transient-error.js";
 
 type SessionKeyStrategy = "fixed" | "issue" | "run";
@@ -1126,7 +1127,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     : stringifyPaperclipWakePayload(ctx.context.paperclipWake, {
         omitIssueDescription: Boolean(taskContextNote),
       });
-  const wakeText = buildWakeText(
+  const wakeTextBase = buildWakeText(
     wakePayload,
     paperclipEnv,
     structuredWakeJson
@@ -1136,6 +1137,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     taskContextNote || undefined,
     nonEmpty(ctx.config.claimedApiKeyPath) ? undefined : nonEmpty(ctx.authToken),
   );
+  const wakeText = withSkillsBlock(wakeTextBase, ctx.config, paperclipEnv);
 
   const sessionKeyStrategy = normalizeSessionKeyStrategy(ctx.config.sessionKeyStrategy);
   const configuredSessionKey = nonEmpty(ctx.config.sessionKey);
