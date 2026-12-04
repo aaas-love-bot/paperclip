@@ -6,6 +6,7 @@ const websocketState = vi.hoisted(() => ({
   connectionAttempts: 0,
   failConnectAttempts: 0,
   failAgentRequests: 0,
+  rejectAgentWith: null as null | { code?: string; message: string },
   events: [] as string[],
   messages: [] as string[],
 }));
@@ -40,6 +41,18 @@ vi.mock("ws", async () => {
       const request = JSON.parse(payload) as { id: string; method: string; params?: { message?: string } };
       if (request.method === "agent") websocketState.messages.push(request.params?.message ?? "");
       websocketState.events.push(`send:${request.method}`);
+      if (request.method === "agent" && websocketState.rejectAgentWith) {
+        const { code, message } = websocketState.rejectAgentWith;
+        queueMicrotask(() => {
+          this.emit("message", JSON.stringify({
+            type: "res",
+            id: request.id,
+            ok: false,
+            error: { ...(code ? { code } : {}), message },
+          }));
+        });
+        return;
+      }
       if (request.method === "agent" && websocketState.failAgentRequests > 0) {
         websocketState.failAgentRequests--;
         queueMicrotask(() => {
@@ -107,12 +120,31 @@ describe("openclaw_gateway execute dispatch boundary", () => {
     websocketState.connectionAttempts = 0;
     websocketState.failConnectAttempts = 0;
     websocketState.failAgentRequests = 0;
+    websocketState.rejectAgentWith = null;
     websocketState.events = [];
     websocketState.messages = [];
   });
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("marks a startup rejection as transient and as not started, so the bounded retry owns it (OPE-5301)", async () => {
+    websocketState.rejectAgentWith = { code: "UNAVAILABLE", message: "agent unavailable during gateway startup" };
+    const result = await execute(createContext());
+    expect(result.exitCode).toBe(1);
+    expect(result.errorCode).toBe("openclaw_gateway_request_failed");
+    expect(result.errorFamily).toBe("transient_upstream");
+    // Without this evidence the server holds the run for reconciliation and
+    // never schedules the bounded retry (legacyExecutionNeedsReconciliation).
+    expect(result.executionRecovery).toEqual({ kind: "bootstrap", providerWorkStarted: false });
+  });
+
+  it("gives an unrelated rejection neither the transient family nor the not-started evidence", async () => {
+    websocketState.rejectAgentWith = { code: "INVALID_REQUEST", message: "bad agent params" };
+    const result = await execute(createContext());
+    expect(result.errorFamily).toBeUndefined();
+    expect(result.executionRecovery).toBeUndefined();
   });
 
   it.each([false, true])("sends conversation policy without the issue-completion workflow (resumed=%s)", async (resumed) => {
