@@ -798,6 +798,7 @@ export type {
   IssueExecutionStage,
   IssueExecutionStageParticipant,
   IssueExecutionStagePrincipal,
+  IssueExecutionStageSelection,
   IssueReviewRequest,
   IssueExecutionDecision,
   IssueComment,

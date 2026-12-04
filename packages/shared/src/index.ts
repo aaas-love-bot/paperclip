@@ -1254,6 +1254,7 @@ export type {
   IssueExecutionStage,
   IssueExecutionStageParticipant,
   IssueExecutionStagePrincipal,
+  IssueExecutionStageSelection,
   IssueExecutionDecision,
   IssueComment,
   IssueRecentComments,
