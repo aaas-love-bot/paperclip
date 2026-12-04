@@ -19,6 +19,7 @@ import {
 } from "@paperclipai/adapter-utils/server-utils";
 import crypto, { randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
+import { isTransientGatewayFailure, type AgentRequestStage } from "./transient-error.js";
 
 type SessionKeyStrategy = "fixed" | "issue" | "run";
 
@@ -1204,6 +1205,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     const assistantChunks: string[] = [];
     let lifecycleError: string | null = null;
     let deviceIdentity: GatewayDeviceIdentity | null = null;
+    let agentStage: AgentRequestStage = "not_sent";
 
     const onEvent = async (frame: GatewayEventFrame) => {
       if (frame.event !== "agent") {
@@ -1331,9 +1333,18 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       // once it is sent, retrying would be unsafe because the gateway may have
       // accepted work even if the response is lost.
       reportDispatch();
-      const acceptedPayload = await client.request<Record<string, unknown>>("agent", agentParams, {
-        timeoutMs: connectTimeoutMs,
-      });
+      agentStage = "sent";
+      let acceptedPayload: Record<string, unknown>;
+      try {
+        acceptedPayload = await client.request<Record<string, unknown>>("agent", agentParams, {
+          timeoutMs: connectTimeoutMs,
+        });
+      } catch (agentErr) {
+        // An explicit gateway answer means the work was not accepted.
+        if ((agentErr as GatewayResponseError).gatewayCode) agentStage = "rejected";
+        throw agentErr;
+      }
+      agentStage = "accepted";
 
       latestResultPayload = acceptedPayload;
 
@@ -1527,6 +1538,14 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           : pairingRequired
             ? "openclaw_gateway_pairing_required"
             : "openclaw_gateway_request_failed",
+        ...(isTransientGatewayFailure({
+          message,
+          stage: agentStage,
+          gatewayCode: (err as GatewayResponseError).gatewayCode ?? null,
+          gatewayDetails: (err as GatewayResponseError).gatewayDetails ?? null,
+        })
+          ? { errorFamily: "transient_upstream" as const }
+          : {}),
         resultJson: asRecord(latestResultPayload),
       };
     } finally {
