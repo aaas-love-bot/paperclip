@@ -130,6 +130,7 @@ describeEmbeddedPostgres("heartbeat bounded retry scheduling", () => {
   }, 20_000);
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     // Await every in-flight background heartbeat run to quiescence before the
     // cleanup deletes. heartbeat.invoke claims a run and dispatches its
     // execution fire-and-forget, and that run can schedule a follow-up retry
@@ -256,6 +257,7 @@ describeEmbeddedPostgres("heartbeat bounded retry scheduling", () => {
 
 
   it("parks the issue with one deadline: comment per hour once the per-issue retry cap is spent (OPE-4250)", async () => {
+    vi.stubEnv("PAPERCLIP_ROUTINE_WAKE_TRANSIENT_CAP", "on");
     const runId = randomUUID(), companyId = randomUUID(), agentId = randomUUID(), issueId = randomUUID();
     const now = new Date("2026-04-20T12:30:00.000Z");
     await seedRetryFixture({ runId, companyId, agentId, now, errorCode: "adapter_failed", errorFamily: "transient_upstream" });
@@ -274,6 +276,17 @@ describeEmbeddedPostgres("heartbeat bounded retry scheduling", () => {
     const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
     expect(comments).toHaveLength(1);
     expect(comments[0]?.body).toContain("deadline: 2026-04-20T13:00:00.000Z");
+    });
+
+  it("keeps upstream retry behaviour and posts no park comment while the per-issue cap flag is unset", async () => {
+    vi.stubEnv("PAPERCLIP_ROUTINE_WAKE_TRANSIENT_CAP", "");
+    const runId = randomUUID(), companyId = randomUUID(), agentId = randomUUID(), issueId = randomUUID();
+    const now = new Date("2026-04-20T12:30:00.000Z");
+    await seedRetryFixture({ runId, companyId, agentId, now, errorCode: "adapter_failed", errorFamily: "transient_upstream" });
+    await db.insert(issues).values({ id: issueId, companyId, title: "Storm", status: "in_progress", assigneeAgentId: agentId });
+    await db.update(heartbeatRuns).set({ contextSnapshot: { issueId, wakeReason: "issue_assigned" } }).where(eq(heartbeatRuns.id, runId));
+    expect(await heartbeat.scheduleBoundedRetry(runId, { now, random: () => 0 })).toMatchObject({ outcome: "scheduled" });
+    expect(await db.select().from(issueComments).where(eq(issueComments.issueId, issueId))).toHaveLength(0);
   });
 
   it("never schedules invalid provider definitions even when a caller supplies a retry policy", async () => {

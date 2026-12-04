@@ -1,23 +1,23 @@
 /**
  * Gate for token-wasting wakes on finished issues (OPE-3903).
  *
- * When enabled (the default), the server does not
+ * Opt-in: set PAPERCLIP_CLOSED_ISSUE_WAKE_GATE=on (also 1, true, yes, enabled)
+ * so upstream behaviour and tests stay unchanged by default. When enabled, the server does not
  *  - schedule `issue_disposition_repair` attempts for done, cancelled or blocked issues, and
  *  - reopen a done, cancelled or blocked issue (and wake its assignee with
  *    `issue_reopened_via_comment`) because an AGENT commented with reopen/resume.
- * Human comments keep reopening issues. Set PAPERCLIP_CLOSED_ISSUE_WAKE_GATE=off
- * (also 0, false, no, disabled) to restore the previous behaviour.
+ * Human comments keep reopening issues.
  */
 export const CLOSED_ISSUE_WAKE_GATE_ENV = "PAPERCLIP_CLOSED_ISSUE_WAKE_GATE";
 
-const OFF_VALUES = new Set(["off", "0", "false", "no", "disabled"]);
+const ON_VALUES = new Set(["on", "1", "true", "yes", "enabled"]);
 
 type Env = Record<string, string | undefined>;
 
 export function closedIssueWakeGateEnabled(env: Env = process.env): boolean {
   const raw = env[CLOSED_ISSUE_WAKE_GATE_ENV]?.trim().toLowerCase();
-  if (!raw) return true;
-  return !OFF_VALUES.has(raw);
+  if (!raw) return false;
+  return ON_VALUES.has(raw);
 }
 
 export function isClosedOrBlockedIssueStatus(status: string | null | undefined): boolean {

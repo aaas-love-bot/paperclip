@@ -34,8 +34,16 @@ export async function taskAutomaticAttempts(db: Db, companyId: string, issueId: 
   return { continuations: sweep, all, started };
 }
 
+/** Opt-in (PAPERCLIP_ROUTINE_WAKE_TRANSIENT_CAP=on): count transient retries per issue across routine wakes. Off keeps upstream behaviour. */
+export function routineWakeTransientCapEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return ["on", "1", "true", "yes", "enabled"].includes(env.PAPERCLIP_ROUTINE_WAKE_TRANSIENT_CAP?.trim().toLowerCase() ?? "");
+}
+
 export async function transientRetryWithinTaskCap(db: Db, companyId: string, issueId: string, at: Date) {
   const attempts = await taskAutomaticAttempts(db, companyId, issueId, at);
-  // Transient infra retries count per issue across every routine wake, not per run chain.
-  return attempts.started.length < Math.min(CONTINUATION_CAP, ROUTINE_WAKE_TRANSIENT_CAP);
+  if (routineWakeTransientCapEnabled()) {
+    // Transient infra retries count per issue across every routine wake, not per run chain.
+    return attempts.started.length < Math.min(CONTINUATION_CAP, ROUTINE_WAKE_TRANSIENT_CAP);
+  }
+  return attempts.continuations.length === 0 || attempts.started.length < CONTINUATION_CAP;
 }

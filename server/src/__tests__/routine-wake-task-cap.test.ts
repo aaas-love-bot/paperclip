@@ -13,10 +13,12 @@ describePostgres("routine wake per-issue transient retry cap", () => {
   let temporary: Awaited<ReturnType<typeof startRecoveryPostgres>>;
   let db: ReturnType<typeof createDb>;
   beforeAll(async () => {
+    process.env.PAPERCLIP_ROUTINE_WAKE_TRANSIENT_CAP = "on";
     temporary = await startRecoveryPostgres("routine-wake-cap-");
     db = createDb(temporary.connectionString);
   }, 240_000);
   afterAll(async () => {
+    delete process.env.PAPERCLIP_ROUTINE_WAKE_TRANSIENT_CAP;
     await db?.$client.end({ timeout: 0 });
     await temporary?.cleanup();
   });
