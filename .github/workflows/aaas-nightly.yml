@@ -1,0 +1,27 @@
+name: AaaS nightly (upstream release-verify on aaas/main)
+
+# Runs upstream's own release verification (typecheck, tests, builds) against this
+# fork's integration branch. The reusable workflow checks out inputs.ref, which is
+# the exact SHA of the triggering commit. No secrets, read-only token,
+# GitHub-hosted runners only. Not PR based: works on schedule, push and manual runs.
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  push:
+    branches: ['aaas/main']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: aaas-nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  upstream-verify:
+    if: github.repository_owner != 'paperclipai'
+    uses: ./.github/workflows/release-verify.yml
+    with:
+      ref: ${{ github.sha }}
