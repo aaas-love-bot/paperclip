@@ -8,7 +8,7 @@ name: AaaS sync (release rebase, upstream CI, promote, image)
 
 on:
   schedule:
-    - cron: '17 2 * * *'
+    - cron: '19 2 * * *'
   workflow_dispatch:
 
 permissions: {}
