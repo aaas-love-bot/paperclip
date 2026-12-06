@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildAgentParams, resolveClaimedApiKeyPath, resolveSessionKey } from "./execute.js";
+import { buildAgentParams, buildWakeText, resolveClaimedApiKeyPath, resolveSessionKey } from "./execute.js";
 
 describe("resolveSessionKey", () => {
   it("prefixes run-scoped session keys with the configured agent", () => {
@@ -121,5 +121,18 @@ describe("resolveClaimedApiKeyPath", () => {
   it("falls back to the shared default when value is not a string", () => {
     expect(resolveClaimedApiKeyPath(42)).toBe(DEFAULT_PATH);
     expect(resolveClaimedApiKeyPath({})).toBe(DEFAULT_PATH);
+  });
+});
+
+describe("buildWakeText run key transport", () => {
+  const env = { PAPERCLIP_RUN_ID: "run-1", PAPERCLIP_AGENT_ID: "a-1", PAPERCLIP_COMPANY_ID: "c-1" };
+  it("keeps the key out of the wake text when runKeyInExecEnv is set", () => {
+    const text = buildWakeText({ issueIds: [] } as never, env, "", "/tmp/unused", undefined, null, true);
+    expect(text).not.toContain("PAPERCLIP_API_KEY=");
+    expect(text).toContain("exec environment for this run only");
+  });
+  it("still inlines the key when no run-key method is configured", () => {
+    const text = buildWakeText({ issueIds: [] } as never, env, "", "/tmp/unused", undefined, "tok-123", false);
+    expect(text).toContain("PAPERCLIP_API_KEY=tok-123");
   });
 });

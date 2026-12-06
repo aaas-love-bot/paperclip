@@ -373,7 +373,7 @@ function buildPaperclipEnvForWake(ctx: AdapterExecutionContext, wakePayload: Wak
   return paperclipEnv;
 }
 
-function buildWakeText(
+export function buildWakeText(
   payload: WakePayload,
   paperclipEnv: Record<string, string>,
   structuredWakePrompt: string,
@@ -413,8 +413,8 @@ function buildWakeText(
       "Paperclip conversation turn for a cloud adapter.",
       "Set these values in your run context:",
       ...envLines,
-      runApiKey
-        ? "PAPERCLIP_API_KEY above is your run-scoped key; never print it."
+      runApiKey || runKeyInExecEnv
+        ? "PAPERCLIP_API_KEY is your run-scoped key; never print it."
         : `Load PAPERCLIP_API_KEY from ${claimedApiKeyPath} (the token saved after claim-api-key).`,
       "Use Authorization: Bearer $PAPERCLIP_API_KEY on every API call and X-Paperclip-Run-Id: $PAPERCLIP_RUN_ID on every mutation.",
       "Follow the supplied chat mode directive. Keep this conversation available for the next message.",
@@ -430,10 +430,10 @@ function buildWakeText(
     "",
     "Set these values in your run context:",
     ...envLines,
-    ...(runApiKey ? [] : [`PAPERCLIP_API_KEY=<token from ${claimedApiKeyPath}>`]),
+    ...(runApiKey || runKeyInExecEnv ? [] : [`PAPERCLIP_API_KEY=<token from ${claimedApiKeyPath}>`]),
     "",
-    runApiKey
-      ? "PAPERCLIP_API_KEY above is your run-scoped key; never print it."
+    runApiKey || runKeyInExecEnv
+      ? "PAPERCLIP_API_KEY is your run-scoped key; never print it."
       : `Load PAPERCLIP_API_KEY from ${claimedApiKeyPath} (the token you saved after claim-api-key).`,
     "",
     `api_base=${apiBaseHint}`,
