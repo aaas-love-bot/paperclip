@@ -8,7 +8,7 @@ name: AaaS sync (release rebase, upstream CI, promote, image)
 
 on:
   schedule:
-    - cron: '19 2 * * *'
+    - cron: '19 2 * * *'  # re-saved OPE-11877 to re-register the schedule
   workflow_dispatch:
 
 permissions: {}
